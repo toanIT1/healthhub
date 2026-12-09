@@ -159,7 +159,7 @@ function safe_back_url(string $fallback = 'index.php'): string
         return $fallback;
     }
     $path = basename((string)($parsed['path'] ?? $fallback));
-    $allowed = ['index.php', 'article.php', 'facilities.php', 'appointments.php', 'profile.php', 'admin.php'];
+    $allowed = ['index.php', 'news.php', 'article.php', 'facilities.php', 'appointments.php', 'profile.php', 'admin.php'];
     if (!in_array($path, $allowed, true)) {
         return $fallback;
     }

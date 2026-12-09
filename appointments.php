@@ -7,26 +7,31 @@ $user = require_login();
 $error = '';
 $notice = pop_flash();
 
+/** Kiểm tra xem người đi khám (bản thân hoặc người thân) có bị trùng khung giờ không. */
+function has_overlapping_appointment(int $userId, ?int $profileId, string $startsAt, string $endsAt): bool
+{
+    $sql = "SELECT TOP 1 a.AppointmentID
+            FROM Appointments a
+            JOIN AppointmentSlots s ON s.SlotID = a.SlotID
+            WHERE a.UserID = ? AND a.Status IN ('pending', 'confirmed')
+              AND s.StartsAt < ? AND s.EndsAt > ?";
+    $params = [$userId, $endsAt, $startsAt];
+
+    if ($profileId !== null) {
+        $sql .= ' AND a.ProfileID = ?';
+        $params[] = $profileId;
+    } else {
+        $sql .= ' AND a.ProfileID IS NULL';
+    }
+
+    return (bool)db_fetch_val($sql, $params);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $action = (string)($_POST['action'] ?? 'book');
 
     try {
-        if ($action === 'add_profile') {
-            $name = trim((string)($_POST['display_name'] ?? ''));
-            $relationship = trim((string)($_POST['relationship'] ?? ''));
-            $birthDate = trim((string)($_POST['birth_date'] ?? ''));
-            if ($name === '' || $relationship === '') {
-                throw new RuntimeException('Nhập tên và mối quan hệ của người thân.');
-            }
-            db_exec(
-                'INSERT INTO FamilyProfiles (UserID, DisplayName, Relationship, BirthDate) VALUES (?, ?, ?, ?)',
-                [$user['id'], $name, $relationship, $birthDate !== '' ? $birthDate : null]
-            );
-            flash('Đã thêm hồ sơ người thân.');
-            redirect('appointments.php#profiles');
-        }
-
         if ($action === 'cancel') {
             $appointmentId = filter_input(INPUT_POST, 'appointment_id', FILTER_VALIDATE_INT);
             if ($appointmentId) {
@@ -39,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('appointments.php#my-appointments');
         }
 
-        // Đặt lịch khám mới (dùng Transaction + khóa dòng SQL Server để tránh vượt chỗ và đặt trùng giờ)
+        // Đặt lịch khám mới (Transaction + UPDLOCK, HOLDLOCK chống vượt chỗ và trùng giờ)
         $slotId = filter_input(INPUT_POST, 'slot_id', FILTER_VALIDATE_INT);
         $profileId = filter_input(INPUT_POST, 'profile_id', FILTER_VALIDATE_INT) ?: null;
         $note = trim((string)($_POST['note'] ?? ''));
@@ -81,27 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('Khung giờ này đã đủ chỗ. Vui lòng chọn giờ khác.');
         }
 
-        // Hạn chế đặt trùng lịch cho cùng người đi khám trong khoảng thời gian giao nhau
-        if ($profileId !== null) {
-            $overlap = db_fetch_val(
-                "SELECT TOP 1 a.AppointmentID
-                 FROM Appointments a
-                 JOIN AppointmentSlots s ON s.SlotID = a.SlotID
-                 WHERE a.UserID = ? AND a.ProfileID = ? AND a.Status IN ('pending', 'confirmed')
-                   AND s.StartsAt < ? AND s.EndsAt > ?",
-                [$user['id'], $profileId, $slot['EndsAt'], $slot['StartsAt']]
-            );
-        } else {
-            $overlap = db_fetch_val(
-                "SELECT TOP 1 a.AppointmentID
-                 FROM Appointments a
-                 JOIN AppointmentSlots s ON s.SlotID = a.SlotID
-                 WHERE a.UserID = ? AND a.ProfileID IS NULL AND a.Status IN ('pending', 'confirmed')
-                   AND s.StartsAt < ? AND s.EndsAt > ?",
-                [$user['id'], $slot['EndsAt'], $slot['StartsAt']]
-            );
-        }
-        if ($overlap) {
+        if (has_overlapping_appointment((int)$user['id'], $profileId, (string)$slot['StartsAt'], (string)$slot['EndsAt'])) {
             throw new RuntimeException('Người khám này đã có một lịch hẹn khác trùng khung giờ.');
         }
 
@@ -121,6 +106,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// Đọc bộ lọc khung giờ
 $city = trim((string)($_GET['city'] ?? ''));
 $specialty = trim((string)($_GET['specialty'] ?? ''));
 $facilityFilter = filter_input(INPUT_GET, 'facility_id', FILTER_VALIDATE_INT) ?: 0;
@@ -143,8 +129,7 @@ if ($city !== '') {
 }
 if ($specialty !== '') {
     $sql .= ' AND (d.Specialty LIKE ? OR f.Specialties LIKE ?)';
-    $params[] = '%' . $specialty . '%';
-    $params[] = '%' . $specialty . '%';
+    array_push($params, '%' . $specialty . '%', '%' . $specialty . '%');
 }
 if ($facilityFilter > 0) {
     $sql .= ' AND f.FacilityID = ?';
@@ -155,18 +140,14 @@ if ($doctorFilter > 0) {
     $params[] = $doctorFilter;
 }
 if ($dateFilter !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFilter)) {
-    // Chuyển ngày người dùng chọn theo giờ Việt Nam sang khoảng UTC để so khớp với cột StartsAt
-    $dayStart = new DateTime($dateFilter . ' 00:00:00', new DateTimeZone('Asia/Ho_Chi_Minh'));
-    $dayEnd = new DateTime($dateFilter . ' 23:59:59', new DateTimeZone('Asia/Ho_Chi_Minh'));
-    $dayStart->setTimezone(new DateTimeZone('UTC'));
-    $dayEnd->setTimezone(new DateTimeZone('UTC'));
+    // Quy đổi ngày theo giờ Việt Nam sang khoảng UTC để so khớp cột StartsAt
+    $dayStart = (new DateTime($dateFilter . ' 00:00:00', new DateTimeZone('Asia/Ho_Chi_Minh')))->setTimezone(new DateTimeZone('UTC'));
+    $dayEnd = (new DateTime($dateFilter . ' 23:59:59', new DateTimeZone('Asia/Ho_Chi_Minh')))->setTimezone(new DateTimeZone('UTC'));
     $sql .= ' AND s.StartsAt BETWEEN ? AND ?';
-    $params[] = $dayStart->format('Y-m-d H:i:s');
-    $params[] = $dayEnd->format('Y-m-d H:i:s');
+    array_push($params, $dayStart->format('Y-m-d H:i:s'), $dayEnd->format('Y-m-d H:i:s'));
 }
-$sql .= ' ORDER BY s.StartsAt';
 
-$allSlots = db_fetch_all($sql, $params);
+$allSlots = db_fetch_all($sql . ' ORDER BY s.StartsAt', $params);
 $availableSlots = array_values(array_filter(
     $allSlots,
     static fn(array $slot): bool => (int)$slot['Booked'] < (int)$slot['Capacity']
@@ -219,10 +200,11 @@ require __DIR__ . '/partials/header.php';
           <div class="eyebrow">01 · CHỌN LỊCH KHÁM</div>
           <h2>Khung giờ còn trống (<?= count($availableSlots) ?>)</h2>
         </div>
+        <a class="text-link" href="profile.php#family">+ Quản lý hồ sơ người thân →</a>
       </div>
 
       <form method="get" class="admin-form">
-        <div class="filter-grid" style="grid-template-columns: repeat(5, minmax(0,1fr));">
+        <div class="filter-grid filter-grid-5">
           <label class="field">
             <span>Cơ sở y tế</span>
             <select class="select" name="facility_id">
@@ -263,7 +245,7 @@ require __DIR__ . '/partials/header.php';
           </label>
         </div>
 
-        <div style="margin-top:14px; display:flex; flex-wrap:wrap; gap:10px;">
+        <div class="btn-row mt-sm">
           <button type="submit" class="btn btn-primary btn-sm">Lọc khung giờ</button>
           <a class="btn btn-secondary btn-sm" href="appointments.php">Xem tất cả</a>
         </div>
@@ -286,7 +268,7 @@ require __DIR__ . '/partials/header.php';
                 <?= !empty($slot['DoctorSpecialty']) ? '· ' . e($slot['DoctorSpecialty']) : '' ?>
               </p>
 
-              <form method="post" class="auth-form" style="margin-top:auto; padding-top:12px; border-top:1px solid var(--line); gap:10px;">
+              <form method="post" class="auth-form card-book-form">
                 <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
                 <input type="hidden" name="action" value="book">
                 <input type="hidden" name="slot_id" value="<?= (int)$slot['SlotID'] ?>">
@@ -317,40 +299,10 @@ require __DIR__ . '/partials/header.php';
       <?php endif; ?>
     </section>
 
-    <section class="panel" id="profiles">
-      <div class="panel-head">
-        <div>
-          <div class="eyebrow">02 · GIA ĐÌNH</div>
-          <h2>Thêm nhanh hồ sơ người thân</h2>
-        </div>
-        <a class="text-link" href="profile.php#family">Quản lý chi tiết trong Hồ sơ →</a>
-      </div>
-
-      <form method="post" class="admin-form" style="margin-bottom:0;">
-        <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
-        <input type="hidden" name="action" value="add_profile">
-        <div class="form-grid-2" style="grid-template-columns: repeat(3, minmax(0,1fr));">
-          <label class="field">
-            <span>Tên người thân</span>
-            <input class="input" name="display_name" maxlength="120" required>
-          </label>
-          <label class="field">
-            <span>Mối quan hệ</span>
-            <input class="input" name="relationship" maxlength="40" placeholder="Con, Cha/Mẹ..." required>
-          </label>
-          <label class="field">
-            <span>Ngày sinh</span>
-            <input class="input" type="date" name="birth_date">
-          </label>
-        </div>
-        <button type="submit" class="btn btn-secondary" style="margin-top:14px;">Thêm người thân</button>
-      </form>
-    </section>
-
     <section class="panel" id="my-appointments">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">03 · LỊCH SỬ ĐẶT LỊCH</div>
+          <div class="eyebrow">02 · LỊCH SỬ ĐẶT LỊCH</div>
           <h2>Lịch hẹn của tôi (<?= count($appointments) ?>)</h2>
         </div>
       </div>
@@ -375,7 +327,7 @@ require __DIR__ . '/partials/header.php';
                   <td><strong><?= e($app['PatientName']) ?></strong></td>
                   <td>
                     <?= e($app['FacilityName']) ?> (<?= e($app['City']) ?>)<br>
-                    <small style="color:var(--muted);">
+                    <small class="text-muted">
                       <?= e($app['DoctorName'] ?: 'Chưa gán bác sĩ') ?>
                       <?= !empty($app['DoctorSpecialty']) ? '· ' . e($app['DoctorSpecialty']) : '' ?>
                     </small>
@@ -385,7 +337,7 @@ require __DIR__ . '/partials/header.php';
                   <td><span class="pill <?= e($st['class']) ?>"><?= e($st['label']) ?></span></td>
                   <td>
                     <?php if (in_array($app['Status'], ['pending', 'confirmed'], true)): ?>
-                      <form method="post" style="margin:0;">
+                      <form method="post" class="m-0">
                         <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
                         <input type="hidden" name="action" value="cancel">
                         <input type="hidden" name="appointment_id" value="<?= (int)$app['AppointmentID'] ?>">

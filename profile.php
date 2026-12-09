@@ -120,14 +120,14 @@ require __DIR__ . '/partials/header.php';
     <?php if ($error): ?><div class="form-error"><?= e($error) ?></div><?php endif; ?>
 
     <div class="cards-2">
-      <section class="panel" style="margin:0;">
+      <section class="panel m-0">
         <div class="panel-head">
           <div>
             <div class="eyebrow">01 · THÔNG TIN TÀI KHOẢN</div>
             <h2>Cập nhật họ tên</h2>
           </div>
         </div>
-        <form method="post" class="auth-form" style="margin-top:0;">
+        <form method="post" class="auth-form mt-0">
           <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
           <input type="hidden" name="action" value="update_profile">
           <label class="field">
@@ -138,21 +138,21 @@ require __DIR__ . '/partials/header.php';
             <span>Email (tài khoản)</span>
             <input class="input" value="<?= e($account['Email'] ?? '') ?>" disabled>
           </label>
-          <p style="margin:0; color:var(--muted); font-size:14px;">
+          <p class="m-0 text-muted text-sm">
             Vai trò: <strong><?= e($account['Role'] ?? 'member') ?></strong> · Tham gia từ <?= local_dt($account['CreatedAt'] ?? '', 'd/m/Y') ?>
           </p>
           <button type="submit" class="btn btn-primary">Lưu thông tin</button>
         </form>
       </section>
 
-      <section class="panel" style="margin:0;">
+      <section class="panel m-0">
         <div class="panel-head">
           <div>
             <div class="eyebrow">02 · BẢO MẬT</div>
             <h2>Đổi mật khẩu</h2>
           </div>
         </div>
-        <form method="post" class="auth-form" style="margin-top:0;">
+        <form method="post" class="auth-form mt-0">
           <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
           <input type="hidden" name="action" value="change_password">
           <label class="field">
@@ -178,7 +178,7 @@ require __DIR__ . '/partials/header.php';
           <div class="eyebrow">03 · BÀI VIẾT YÊU THÍCH</div>
           <h2>Bài viết đã lưu (<?= count($favorites) ?>)</h2>
         </div>
-        <a class="text-link" href="index.php#topics">Khám phá thêm bài viết →</a>
+        <a class="text-link" href="news.php">Đọc thêm tin tức →</a>
       </div>
 
       <?php if ($favorites): ?>
@@ -197,7 +197,7 @@ require __DIR__ . '/partials/header.php';
                 <p><?= e($item['Summary']) ?></p>
                 <div class="article-foot">
                   <a class="text-link" href="article.php?slug=<?= urlencode($item['Slug']) ?>">Đọc bài →</a>
-                  <form method="post" action="favorite.php" style="margin:0;">
+                  <form method="post" action="favorite.php" class="m-0">
                     <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
                     <input type="hidden" name="article_id" value="<?= (int)$item['ArticleID'] ?>">
                     <input type="hidden" name="redirect_to" value="profile.php#favorites">
@@ -224,7 +224,7 @@ require __DIR__ . '/partials/header.php';
       <form method="post" class="admin-form">
         <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
         <input type="hidden" name="action" value="add_family">
-        <div class="form-grid-2" style="grid-template-columns: repeat(3, minmax(0,1fr));">
+        <div class="form-grid-2 form-grid-3">
           <label class="field">
             <span>Họ và tên người thân</span>
             <input class="input" name="family_name" maxlength="120" required placeholder="Ví dụ: Nguyễn Thị B">
@@ -238,7 +238,7 @@ require __DIR__ . '/partials/header.php';
             <input class="input" type="date" name="birth_date">
           </label>
         </div>
-        <button type="submit" class="btn btn-primary" style="margin-top:14px;">Thêm hồ sơ người thân</button>
+        <button type="submit" class="btn btn-primary mt-sm">Thêm hồ sơ người thân</button>
       </form>
 
       <?php if ($familyProfiles): ?>
@@ -250,7 +250,7 @@ require __DIR__ . '/partials/header.php';
               <?php if (!empty($fp['BirthDate'])): ?>
                 <p>Ngày sinh: <?= e(date('d/m/Y', strtotime((string)$fp['BirthDate']))) ?></p>
               <?php endif; ?>
-              <form method="post" style="margin-top:auto;">
+              <form method="post" class="mt-auto">
                 <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
                 <input type="hidden" name="action" value="delete_family">
                 <input type="hidden" name="profile_id" value="<?= (int)$fp['ProfileID'] ?>">

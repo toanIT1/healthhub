@@ -15,6 +15,7 @@
     <div class="footer-links">
       <div>
         <h3>Dịch vụ</h3>
+        <a href="news.php">Tin tức &amp; Kiến thức</a>
         <a href="index.php#symptom-search">Tra cứu triệu chứng</a>
         <a href="facilities.php">Danh bạ cơ sở &amp; bác sĩ</a>
         <a href="appointments.php">Đặt lịch khám trực tuyến</a>

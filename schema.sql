@@ -81,20 +81,6 @@ CREATE TABLE Symptoms (
     WarningText NVARCHAR(500) NULL
 );
 
-IF OBJECT_ID('SymptomArticles', 'U') IS NULL
-CREATE TABLE SymptomArticles (
-    SymptomID INT NOT NULL REFERENCES Symptoms(SymptomID) ON DELETE CASCADE,
-    ArticleID INT NOT NULL REFERENCES Articles(ArticleID) ON DELETE CASCADE,
-    CONSTRAINT PK_SymptomArticles PRIMARY KEY (SymptomID, ArticleID)
-);
-
-IF OBJECT_ID('SymptomFacilities', 'U') IS NULL
-CREATE TABLE SymptomFacilities (
-    SymptomID INT NOT NULL REFERENCES Symptoms(SymptomID) ON DELETE CASCADE,
-    FacilityID INT NOT NULL REFERENCES Facilities(FacilityID) ON DELETE CASCADE,
-    CONSTRAINT PK_SymptomFacilities PRIMARY KEY (SymptomID, FacilityID)
-);
-
 IF OBJECT_ID('FamilyProfiles', 'U') IS NULL
 CREATE TABLE FamilyProfiles (
     ProfileID INT IDENTITY(1,1) PRIMARY KEY,
@@ -301,22 +287,4 @@ SELECT d.FacilityID, d.DoctorID,
        3
 FROM Doctors d
 CROSS JOIN (VALUES (1), (2), (3)) AS v(DayOffset);
-GO
-
--- 8. Liên kết Triệu chứng - Bài viết & Triệu chứng - Cơ sở
-INSERT INTO SymptomArticles (SymptomID, ArticleID)
-SELECT s.SymptomID, a.ArticleID
-FROM Symptoms s CROSS JOIN Articles a
-WHERE ((s.Slug = N'dau-bung-kho-tieu' AND a.Slug = N'an-uong-can-bang-thay-doi-nho')
-   OR (s.Slug = N'man-ngua-da' AND a.Slug = N'phong-benh-chu-dong')
-   OR (s.Slug = N'ho-dau-hong' AND a.Slug = N'cham-soc-suc-khoe-gia-dinh-theo-mua')
-   OR (s.Slug = N'dau-dau-chong-mat' AND a.Slug = N'kham-suc-khoe-dinh-ky'))
-  AND NOT EXISTS (SELECT 1 FROM SymptomArticles sa WHERE sa.SymptomID = s.SymptomID AND sa.ArticleID = a.ArticleID);
-GO
-
-INSERT INTO SymptomFacilities (SymptomID, FacilityID)
-SELECT s.SymptomID, f.FacilityID
-FROM Symptoms s
-JOIN Facilities f ON f.Specialties LIKE N'%' + s.Specialty + N'%'
-WHERE NOT EXISTS (SELECT 1 FROM SymptomFacilities sf WHERE sf.SymptomID = s.SymptomID AND sf.FacilityID = f.FacilityID);
 GO

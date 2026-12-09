@@ -88,7 +88,7 @@ require __DIR__ . '/partials/header.php';
         <?php foreach ($facilities as $facility): ?>
           <?php $docs = $doctorsByFacility[(int)$facility['FacilityID']] ?? []; ?>
           <article class="card card-hover">
-            <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; align-items:center;">
+            <div class="card-top-row">
               <span class="pill <?= $facility['IsVerified'] ? 'pill-ok' : 'pill-off' ?>">
                 <?= $facility['FacilityType'] === 'hospital' ? 'Bệnh viện' : 'Phòng khám' ?>
                 · <?= $facility['IsVerified'] ? 'Đã xác minh' : 'Chưa xác minh' ?>
@@ -113,7 +113,7 @@ require __DIR__ . '/partials/header.php';
               </div>
             <?php endif; ?>
 
-            <div style="margin-top:auto; padding-top:10px; display:flex; flex-wrap:wrap; gap:10px;">
+            <div class="card-actions">
               <a class="btn btn-primary btn-sm" href="appointments.php?facility_id=<?= (int)$facility['FacilityID'] ?>">Xem lịch khám</a>
               <?php if (!empty($facility['WebsiteUrl'])): ?>
                 <a class="btn btn-secondary btn-sm" href="<?= e($facility['WebsiteUrl']) ?>" target="_blank" rel="noopener">Website ↗</a>
@@ -130,7 +130,7 @@ require __DIR__ . '/partials/header.php';
 
     <aside class="medical-note">
       <strong>Thông tin minh bạch</strong>
-      <p style="margin:6px 0 0; color:var(--muted);">
+      <p class="note-copy">
         HealthHub tổng hợp danh bạ phục vụ tra cứu và mô phỏng đặt lịch đồ án. Vui lòng xác nhận lại giờ làm việc và chi phí trực tiếp với cơ sở y tế trước khi đến khám.
       </p>
     </aside>
