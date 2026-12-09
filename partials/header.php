@@ -61,7 +61,19 @@ $isEditor = $user && in_array($user['role'], ['editor', 'admin'], true);
         <?php if ($isEditor): ?>
           <a class="btn btn-secondary btn-sm" href="admin.php" <?= $activeNav === 'admin' ? 'aria-current="page"' : '' ?>>Quản trị</a>
         <?php endif; ?>
-        <a class="btn btn-secondary btn-sm" href="logout.php">Đăng xuất</a>
+        <details class="user-menu">
+          <summary class="user-menu-trigger">
+            <span><?= e($user['name']) ?></span>
+            <span aria-hidden="true">▾</span>
+          </summary>
+          <div class="user-menu-list">
+            <a href="profile.php">Hồ sơ cá nhân</a>
+            <a href="appointments.php#my-appointments">Lịch hẹn của tôi</a>
+            <a href="news.php?saved=1">Bài viết đã lưu</a>
+            <hr class="user-menu-sep">
+            <a class="user-menu-danger" href="logout.php">Đăng xuất</a>
+          </div>
+        </details>
       <?php else: ?>
         <a class="btn btn-secondary btn-sm" href="login.php">Đăng nhập</a>
         <a class="btn btn-primary btn-sm" href="register.php">Tạo tài khoản</a>

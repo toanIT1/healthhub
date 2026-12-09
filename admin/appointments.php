@@ -79,7 +79,7 @@ $slots = db_fetch_all(
      ORDER BY s.StartsAt DESC"
 );
 $appointmentsAll = db_fetch_all(
-    'SELECT TOP 30 a.AppointmentID, a.PatientName, a.Note, a.Status, a.CreatedAt,
+    'SELECT TOP 30 a.AppointmentID, a.PatientName, a.ContactPhone, a.Note, a.Status, a.CreatedAt,
             u.Email AS UserEmail, s.StartsAt, f.Name AS FacilityName, d.DisplayName AS DoctorName
      FROM Appointments a
      JOIN Users u ON u.UserID = a.UserID
@@ -194,7 +194,15 @@ $appointmentsAll = db_fetch_all(
           <?php foreach ($appointmentsAll as $ap): ?>
             <?php $st = appointment_status_meta($ap['Status']); ?>
             <tr>
-              <td><strong><?= e($ap['PatientName']) ?></strong><br><small class="text-muted"><?= e($ap['Note'] ?: '') ?></small></td>
+              <td>
+                <strong><?= e($ap['PatientName']) ?></strong>
+                <?php if (!empty($ap['ContactPhone'])): ?>
+                  <br><a class="text-link" href="tel:<?= e($ap['ContactPhone']) ?>"><?= e($ap['ContactPhone']) ?></a>
+                <?php endif; ?>
+                <?php if (!empty($ap['Note'])): ?>
+                  <br><small class="text-muted"><?= e($ap['Note']) ?></small>
+                <?php endif; ?>
+              </td>
               <td><?= e($ap['UserEmail']) ?></td>
               <td><?= e($ap['FacilityName']) ?><br><small class="text-muted"><?= e($ap['DoctorName'] ?: 'Chưa gán') ?></small></td>
               <td><?= local_dt($ap['StartsAt']) ?></td>

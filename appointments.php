@@ -47,10 +47,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Đặt lịch khám mới (Transaction + UPDLOCK, HOLDLOCK chống vượt chỗ và trùng giờ)
         $slotId = filter_input(INPUT_POST, 'slot_id', FILTER_VALIDATE_INT);
         $profileId = filter_input(INPUT_POST, 'profile_id', FILTER_VALIDATE_INT) ?: null;
+        $contactPhone = trim((string)($_POST['contact_phone'] ?? ''));
         $note = trim((string)($_POST['note'] ?? ''));
 
         if (!$slotId) {
             throw new RuntimeException('Vui lòng chọn khung giờ khám hợp lệ.');
+        }
+        $digitsOnly = preg_replace('/[^0-9]/', '', $contactPhone) ?? '';
+        if (strlen($digitsOnly) < 9 || strlen($digitsOnly) > 15) {
+            throw new RuntimeException('Vui lòng nhập số điện thoại liên hệ hợp lệ (9–15 chữ số).');
         }
 
         if ($profileId) {
@@ -91,9 +96,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         db_exec(
-            'INSERT INTO Appointments (UserID, ProfileID, SlotID, PatientName, Note) VALUES (?, ?, ?, ?, ?)',
-            [$user['id'], $profileId, $slotId, $patientName, $note !== '' ? $note : null]
+            'INSERT INTO Appointments (UserID, ProfileID, SlotID, PatientName, ContactPhone, Note) VALUES (?, ?, ?, ?, ?, ?)',
+            [$user['id'], $profileId, $slotId, $patientName, $contactPhone, $note !== '' ? $note : null]
         );
+        // Tự lưu SĐT mặc định vào tài khoản nếu người dùng chưa lưu trước đó
+        db_exec("UPDATE Users SET Phone = ? WHERE UserID = ? AND (Phone IS NULL OR Phone = '')", [$contactPhone, $user['id']]);
 
         db_commit();
         flash('Đã gửi yêu cầu đặt lịch mô phỏng. Vui lòng xác nhận trực tiếp với cơ sở y tế trước khi đến.');
@@ -112,20 +119,23 @@ $specialty = trim((string)($_GET['specialty'] ?? ''));
 $facilityFilter = filter_input(INPUT_GET, 'facility_id', FILTER_VALIDATE_INT) ?: 0;
 $doctorFilter = filter_input(INPUT_GET, 'doctor_id', FILTER_VALIDATE_INT) ?: 0;
 $dateFilter = trim((string)($_GET['date'] ?? ''));
+$slotState = (string)($_GET['state'] ?? 'all');
+$slotState = in_array($slotState, ['all', 'available', 'full'], true) ? $slotState : 'all';
 
 $sql = "SELECT s.SlotID, s.StartsAt, s.EndsAt, s.Capacity,
                f.FacilityID, f.Name AS FacilityName, f.FacilityType, f.Address, f.City, f.Phone, f.WebsiteUrl,
                d.DoctorID, d.DisplayName AS DoctorName, d.Specialty AS DoctorSpecialty,
-               (SELECT COUNT(*) FROM Appointments a WHERE a.SlotID = s.SlotID AND a.Status IN ('pending', 'confirmed')) AS Booked
+               (SELECT COUNT(*) FROM Appointments a WHERE a.SlotID = s.SlotID AND a.Status IN ('pending', 'confirmed')) AS Booked,
+               (SELECT COUNT(*) FROM Appointments a WHERE a.SlotID = s.SlotID AND a.UserID = ? AND a.Status IN ('pending', 'confirmed')) AS UserBooked
         FROM AppointmentSlots s
         JOIN Facilities f ON f.FacilityID = s.FacilityID
         LEFT JOIN Doctors d ON d.DoctorID = s.DoctorID
         WHERE s.IsActive = 1 AND f.IsActive = 1 AND s.StartsAt > SYSUTCDATETIME()";
-$params = [];
+$params = [$user['id']];
 
 if ($city !== '') {
-    $sql .= ' AND f.City LIKE ?';
-    $params[] = '%' . $city . '%';
+    $sql .= ' AND f.City = ?';
+    $params[] = $city;
 }
 if ($specialty !== '') {
     $sql .= ' AND (d.Specialty LIKE ? OR f.Specialties LIKE ?)';
@@ -140,7 +150,6 @@ if ($doctorFilter > 0) {
     $params[] = $doctorFilter;
 }
 if ($dateFilter !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFilter)) {
-    // Quy đổi ngày theo giờ Việt Nam sang khoảng UTC để so khớp cột StartsAt
     $dayStart = (new DateTime($dateFilter . ' 00:00:00', new DateTimeZone('Asia/Ho_Chi_Minh')))->setTimezone(new DateTimeZone('UTC'));
     $dayEnd = (new DateTime($dateFilter . ' 23:59:59', new DateTimeZone('Asia/Ho_Chi_Minh')))->setTimezone(new DateTimeZone('UTC'));
     $sql .= ' AND s.StartsAt BETWEEN ? AND ?';
@@ -148,12 +157,41 @@ if ($dateFilter !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFilter)) {
 }
 
 $allSlots = db_fetch_all($sql . ' ORDER BY s.StartsAt', $params);
-$availableSlots = array_values(array_filter(
-    $allSlots,
-    static fn(array $slot): bool => (int)$slot['Booked'] < (int)$slot['Capacity']
-));
+$availableCount = 0;
+$fullCount = 0;
+foreach ($allSlots as $sl) {
+    if ((int)$sl['Booked'] < (int)$sl['Capacity']) {
+        $availableCount++;
+    } else {
+        $fullCount++;
+    }
+}
 
-$facilitiesList = db_fetch_all('SELECT FacilityID, Name, City FROM Facilities WHERE IsActive = 1 ORDER BY City, Name');
+$visibleSlots = array_values(array_filter($allSlots, static function (array $slot) use ($slotState): bool {
+    $isAvailable = (int)$slot['Booked'] < (int)$slot['Capacity'];
+    if ($slotState === 'available') {
+        return $isAvailable;
+    }
+    if ($slotState === 'full') {
+        return !$isAvailable;
+    }
+    return true;
+}));
+
+$baseFilterQuery = http_build_query(array_filter([
+    'facility_id' => $facilityFilter ?: null,
+    'doctor_id' => $doctorFilter ?: null,
+    'specialty' => $specialty !== '' ? $specialty : null,
+    'date' => $dateFilter !== '' ? $dateFilter : null,
+    'city' => $city !== '' ? $city : null,
+]));
+$stateUrl = static function (string $state) use ($baseFilterQuery): string {
+    $prefix = $baseFilterQuery !== '' ? $baseFilterQuery . '&' : '';
+    return 'appointments.php?' . $prefix . 'state=' . $state;
+};
+
+// Dữ liệu cho các dropdown bộ lọc (tránh người dùng phải gõ tay dễ sai chính tả)
+$facilitiesList = db_fetch_all('SELECT FacilityID, Name, City, Specialties FROM Facilities WHERE IsActive = 1 ORDER BY City, Name');
 $doctorsList = db_fetch_all(
     'SELECT d.DoctorID, d.DisplayName, d.Specialty, f.Name AS FacilityName
      FROM Doctors d
@@ -161,12 +199,35 @@ $doctorsList = db_fetch_all(
      WHERE d.IsActive = 1
      ORDER BY f.Name, d.DisplayName'
 );
+
+$citiesList = array_values(array_unique(array_map(static fn(array $f): string => (string)$f['City'], $facilitiesList)));
+sort($citiesList);
+
+$specialtiesSet = [];
+foreach ($doctorsList as $doc) {
+    $sp = trim((string)$doc['Specialty']);
+    if ($sp !== '') {
+        $specialtiesSet[$sp] = true;
+    }
+}
+foreach ($facilitiesList as $fac) {
+    foreach (preg_split('/[;,]+/u', (string)($fac['Specialties'] ?? '')) ?: [] as $sp) {
+        $sp = trim($sp);
+        if ($sp !== '') {
+            $specialtiesSet[$sp] = true;
+        }
+    }
+}
+$specialtiesList = array_keys($specialtiesSet);
+sort($specialtiesList);
+
 $profiles = db_fetch_all(
     'SELECT ProfileID, DisplayName, Relationship FROM FamilyProfiles WHERE UserID = ? ORDER BY DisplayName',
     [$user['id']]
 );
+$defaultPhone = (string)(db_fetch_val('SELECT Phone FROM Users WHERE UserID = ?', [$user['id']]) ?? '');
 $appointments = db_fetch_all(
-    'SELECT a.AppointmentID, a.PatientName, a.Note, a.Status, a.CreatedAt,
+    'SELECT a.AppointmentID, a.PatientName, a.ContactPhone, a.Note, a.Status, a.CreatedAt,
             s.StartsAt, s.EndsAt, f.Name AS FacilityName, f.Address, f.City, d.DisplayName AS DoctorName, d.Specialty AS DoctorSpecialty
      FROM Appointments a
      JOIN AppointmentSlots s ON s.SlotID = a.SlotID
@@ -186,9 +247,9 @@ require __DIR__ . '/partials/header.php';
   <div class="wrap">
     <a class="back-link" href="index.php">← Quay lại trang chủ</a>
     <div class="page-header">
-      <div class="eyebrow"><span class="eyebrow-dot"></span>ĐẶT LỊCH MÔ PHỎNG</div>
-      <h1>Đặt lịch khám &amp; Theo dõi lịch hẹn</h1>
-      <p class="section-sub">Lọc theo cơ sở y tế, bác sĩ, chuyên khoa và ngày khám. Hệ thống kiểm tra chỗ trống và tránh đặt trùng giờ cho cùng người khám.</p>
+      <div class="eyebrow">ĐẶT LỊCH MÔ PHỎNG</div>
+      <h1>Lịch khám bác sĩ &amp; Đặt lịch hẹn</h1>
+      <p class="section-sub">Chọn nhanh bác sĩ, chuyên khoa hoặc khu vực bên dưới rồi bấm “Đặt lịch ngay” tại khung giờ phù hợp.</p>
     </div>
 
     <?php if ($notice): ?><div class="notice"><?= e($notice) ?></div><?php endif; ?>
@@ -197,13 +258,14 @@ require __DIR__ . '/partials/header.php';
     <section class="panel">
       <div class="panel-head">
         <div>
-          <div class="eyebrow">01 · CHỌN LỊCH KHÁM</div>
-          <h2>Khung giờ còn trống (<?= count($availableSlots) ?>)</h2>
+          <div class="eyebrow">01 · LỊCH KHÁM SẮP TỚI</div>
+          <h2>Lịch khám của bác sĩ (<?= count($allSlots) ?> khung giờ)</h2>
         </div>
         <a class="text-link" href="profile.php#family">+ Quản lý hồ sơ người thân →</a>
       </div>
 
       <form method="get" class="admin-form">
+        <input type="hidden" name="state" value="<?= e($slotState) ?>">
         <div class="filter-grid filter-grid-5">
           <label class="field">
             <span>Cơ sở y tế</span>
@@ -211,7 +273,7 @@ require __DIR__ . '/partials/header.php';
               <option value="0">Tất cả cơ sở</option>
               <?php foreach ($facilitiesList as $fac): ?>
                 <option value="<?= (int)$fac['FacilityID'] ?>" <?= $facilityFilter === (int)$fac['FacilityID'] ? 'selected' : '' ?>>
-                  <?= e($fac['Name']) ?> (<?= e($fac['City']) ?>)
+                  <?= e($fac['Name']) ?>
                 </option>
               <?php endforeach; ?>
             </select>
@@ -231,7 +293,12 @@ require __DIR__ . '/partials/header.php';
 
           <label class="field">
             <span>Chuyên khoa</span>
-            <input class="input" name="specialty" value="<?= e($specialty) ?>" placeholder="Ví dụ: Tiêu hóa">
+            <select class="select" name="specialty">
+              <option value="">Tất cả chuyên khoa</option>
+              <?php foreach ($specialtiesList as $sp): ?>
+                <option value="<?= e($sp) ?>" <?= $specialty === $sp ? 'selected' : '' ?>><?= e($sp) ?></option>
+              <?php endforeach; ?>
+            </select>
           </label>
 
           <label class="field">
@@ -241,7 +308,12 @@ require __DIR__ . '/partials/header.php';
 
           <label class="field">
             <span>Khu vực</span>
-            <input class="input" name="city" value="<?= e($city) ?>" placeholder="Ví dụ: Đà Nẵng">
+            <select class="select" name="city">
+              <option value="">Tất cả khu vực</option>
+              <?php foreach ($citiesList as $c): ?>
+                <option value="<?= e($c) ?>" <?= $city === $c ? 'selected' : '' ?>><?= e($c) ?></option>
+              <?php endforeach; ?>
+            </select>
           </label>
         </div>
 
@@ -251,44 +323,69 @@ require __DIR__ . '/partials/header.php';
         </div>
       </form>
 
-      <?php if ($availableSlots): ?>
+      <!-- Chuyển nhanh: Tất cả / Còn trống / Đã kín -->
+      <div class="tabs mb-md">
+        <a class="chip <?= $slotState === 'all' ? 'is-active' : '' ?>" href="<?= e($stateUrl('all')) ?>">
+          Tất cả (<?= count($allSlots) ?>)
+        </a>
+        <a class="chip <?= $slotState === 'available' ? 'is-active' : '' ?>" href="<?= e($stateUrl('available')) ?>">
+          Còn trống (<?= $availableCount ?>)
+        </a>
+        <a class="chip <?= $slotState === 'full' ? 'is-active' : '' ?>" href="<?= e($stateUrl('full')) ?>">
+          Đã kín lịch (<?= $fullCount ?>)
+        </a>
+      </div>
+
+      <?php if ($visibleSlots): ?>
         <div class="cards-3">
-          <?php foreach ($availableSlots as $slot): ?>
-            <?php $remaining = (int)$slot['Capacity'] - (int)$slot['Booked']; ?>
-            <article class="card">
-              <span class="pill pill-done"><?= e($slot['City']) ?> · Còn <?= $remaining ?> chỗ</span>
-              <h3><?= e($slot['FacilityName']) ?></h3>
-              <p><?= e($slot['Address']) ?></p>
+          <?php foreach ($visibleSlots as $slot): ?>
+            <?php
+              $capacity = (int)$slot['Capacity'];
+              $booked = (int)$slot['Booked'];
+              $remaining = max(0, $capacity - $booked);
+              $isFull = $remaining === 0;
+              $userBooked = (int)$slot['UserBooked'] > 0;
+              $doctorLabel = $slot['DoctorName'] ?: 'Bác sĩ trực chuyên khoa';
+              $timeLabel = local_dt($slot['StartsAt'], 'd/m/Y') . ' (' . local_dt($slot['StartsAt'], 'H:i') . ' – ' . local_dt($slot['EndsAt'], 'H:i') . ')';
+            ?>
+            <article class="card <?= $isFull ? 'card-full' : '' ?>">
+              <div class="card-top-row">
+                <?php if ($userBooked): ?>
+                  <span class="pill pill-done">Bạn đã đặt · <?= $booked ?>/<?= $capacity ?> chỗ</span>
+                <?php elseif ($isFull): ?>
+                  <span class="pill pill-off">Đã kín lịch · <?= $booked ?>/<?= $capacity ?> chỗ</span>
+                <?php else: ?>
+                  <span class="pill pill-ok">Còn <?= $remaining ?>/<?= $capacity ?> chỗ</span>
+                <?php endif; ?>
+                <small class="text-muted"><?= e($slot['City']) ?></small>
+              </div>
+
+              <h3><?= e($doctorLabel) ?></h3>
               <p>
-                <strong>Thời gian:</strong> <?= local_dt($slot['StartsAt'], 'd/m/Y') ?>
-                (<?= local_dt($slot['StartsAt'], 'H:i') ?> – <?= local_dt($slot['EndsAt'], 'H:i') ?>)
-              </p>
-              <p>
-                <strong>Bác sĩ:</strong> <?= e($slot['DoctorName'] ?: 'Bác sĩ trực chuyên khoa') ?>
+                <strong><?= e($slot['FacilityName']) ?></strong>
                 <?= !empty($slot['DoctorSpecialty']) ? '· ' . e($slot['DoctorSpecialty']) : '' ?>
               </p>
+              <p><strong>Thời gian:</strong> <?= e($timeLabel) ?></p>
+              <p class="text-muted text-sm"><?= e($slot['Address']) ?></p>
 
-              <form method="post" class="auth-form card-book-form">
-                <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
-                <input type="hidden" name="action" value="book">
-                <input type="hidden" name="slot_id" value="<?= (int)$slot['SlotID'] ?>">
-                <label class="field">
-                  <span>Người đi khám</span>
-                  <select class="select" name="profile_id">
-                    <option value="">Bản thân (<?= e($user['name']) ?>)</option>
-                    <?php foreach ($profiles as $profile): ?>
-                      <option value="<?= (int)$profile['ProfileID'] ?>">
-                        <?= e($profile['DisplayName']) ?> (<?= e($profile['Relationship']) ?>)
-                      </option>
-                    <?php endforeach; ?>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Ghi chú triệu chứng ngắn</span>
-                  <input class="input" name="note" maxlength="500" placeholder="Ví dụ: Khám tổng quát buổi sáng">
-                </label>
-                <button type="submit" class="btn btn-primary btn-block">Đặt lịch khung giờ này</button>
-              </form>
+              <div class="card-actions">
+                <?php if ($userBooked): ?>
+                  <a class="btn btn-secondary btn-block" href="#my-appointments">Xem lịch đã đặt ↓</a>
+                <?php elseif ($isFull): ?>
+                  <button type="button" class="btn btn-secondary btn-block" disabled>Đã hết chỗ</button>
+                <?php else: ?>
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-block js-open-book"
+                    data-slot-id="<?= (int)$slot['SlotID'] ?>"
+                    data-doctor="<?= e($doctorLabel) ?>"
+                    data-facility="<?= e($slot['FacilityName']) ?>"
+                    data-time="<?= e($timeLabel) ?>"
+                  >
+                    Đặt lịch ngay
+                  </button>
+                <?php endif; ?>
+              </div>
             </article>
           <?php endforeach; ?>
         </div>
@@ -324,7 +421,12 @@ require __DIR__ . '/partials/header.php';
               <?php foreach ($appointments as $app): ?>
                 <?php $st = appointment_status_meta($app['Status']); ?>
                 <tr>
-                  <td><strong><?= e($app['PatientName']) ?></strong></td>
+                  <td>
+                    <strong><?= e($app['PatientName']) ?></strong>
+                    <?php if (!empty($app['ContactPhone'])): ?>
+                      <br><small class="text-muted">SĐT: <?= e($app['ContactPhone']) ?></small>
+                    <?php endif; ?>
+                  </td>
                   <td>
                     <?= e($app['FacilityName']) ?> (<?= e($app['City']) ?>)<br>
                     <small class="text-muted">
@@ -357,6 +459,54 @@ require __DIR__ . '/partials/header.php';
       <?php endif; ?>
     </section>
   </div>
+
+  <!-- Hộp thoại đặt lịch dùng chung (HTML5 <dialog>) -->
+  <dialog class="book-modal" id="book-modal" aria-labelledby="book-modal-title">
+    <form method="post" class="book-modal-inner">
+      <div class="book-modal-head">
+        <div>
+          <div class="eyebrow">XÁC NHẬN ĐẶT LỊCH</div>
+          <h2 id="book-modal-title">Điền thông tin người khám</h2>
+        </div>
+        <button type="button" class="modal-close js-close-book" aria-label="Đóng hộp thoại">×</button>
+      </div>
+
+      <div class="book-modal-summary" id="book-modal-summary"></div>
+
+      <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+      <input type="hidden" name="action" value="book">
+      <input type="hidden" name="slot_id" id="modal-slot-id" value="">
+
+      <div class="auth-form mt-sm">
+        <label class="field">
+          <span>Người đi khám</span>
+          <select class="select" name="profile_id">
+            <option value="">Bản thân (<?= e($user['name']) ?>)</option>
+            <?php foreach ($profiles as $profile): ?>
+              <option value="<?= (int)$profile['ProfileID'] ?>">
+                <?= e($profile['DisplayName']) ?> (<?= e($profile['Relationship']) ?>)
+              </option>
+            <?php endforeach; ?>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Số điện thoại liên hệ *</span>
+          <input class="input" type="tel" name="contact_phone" maxlength="20" required value="<?= e($defaultPhone) ?>" placeholder="Ví dụ: 0905 123 456">
+        </label>
+
+        <label class="field">
+          <span>Ghi chú triệu chứng ngắn</span>
+          <input class="input" name="note" maxlength="500" placeholder="Ví dụ: Khám tổng quát buổi sáng">
+        </label>
+      </div>
+
+      <div class="btn-row mt-md book-modal-foot">
+        <button type="button" class="btn btn-secondary js-close-book">Hủy</button>
+        <button type="submit" class="btn btn-primary">Xác nhận đặt lịch</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 
 <?php require __DIR__ . '/partials/footer.php'; ?>

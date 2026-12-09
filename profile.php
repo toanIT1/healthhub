@@ -14,12 +14,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if ($action === 'update_profile') {
             $displayName = trim((string)($_POST['display_name'] ?? ''));
+            $phone = trim((string)($_POST['phone'] ?? ''));
             if (mb_strlen($displayName) < 2 || mb_strlen($displayName) > 120) {
                 throw new RuntimeException('Họ tên phải từ 2 đến 120 ký tự.');
             }
-            db_exec('UPDATE Users SET DisplayName = ? WHERE UserID = ?', [$displayName, $user['id']]);
+            if ($phone !== '') {
+                $digitsOnly = preg_replace('/[^0-9]/', '', $phone) ?? '';
+                if (strlen($digitsOnly) < 9 || strlen($digitsOnly) > 15) {
+                    throw new RuntimeException('Số điện thoại không hợp lệ (cần 9–15 chữ số).');
+                }
+            }
+            db_exec('UPDATE Users SET DisplayName = ?, Phone = ? WHERE UserID = ?', [$displayName, $phone !== '' ? $phone : null, $user['id']]);
             $_SESSION['user']['name'] = $displayName;
-            flash('Đã cập nhật tên hiển thị.');
+            flash('Đã cập nhật thông tin tài khoản.');
             redirect('profile.php');
         }
 
@@ -78,7 +85,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$account = db_fetch_one('SELECT UserID, DisplayName, Email, Role, CreatedAt FROM Users WHERE UserID = ?', [$user['id']]);
+$account = db_fetch_one('SELECT UserID, DisplayName, Email, Phone, Role, CreatedAt FROM Users WHERE UserID = ?', [$user['id']]);
 $favorites = db_fetch_all(
     'SELECT a.ArticleID, a.Title, a.Slug, a.Summary, a.CoverImage, a.PublishedAt, c.Name AS CategoryName
      FROM Favorites f
@@ -133,6 +140,10 @@ require __DIR__ . '/partials/header.php';
           <label class="field">
             <span>Họ và tên hiển thị</span>
             <input class="input" name="display_name" required maxlength="120" value="<?= e($account['DisplayName'] ?? '') ?>">
+          </label>
+          <label class="field">
+            <span>Số điện thoại liên hệ</span>
+            <input class="input" type="tel" name="phone" maxlength="20" value="<?= e($account['Phone'] ?? '') ?>" placeholder="Ví dụ: 0905 123 456">
           </label>
           <label class="field">
             <span>Email (tài khoản)</span>
